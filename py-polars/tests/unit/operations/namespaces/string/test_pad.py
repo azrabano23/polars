@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 import polars as pl
-from polars.exceptions import ShapeError
+from polars.exceptions import InvalidOperationError, ShapeError
 from polars.testing import assert_frame_equal
 
 
@@ -178,3 +178,31 @@ def test_str_zfill_unicode_not_respected() -> None:
 
     expected = pl.LazyFrame({"a": ["00Café", "000345", "0000東京", None]})
     assert_frame_equal(result, expected)
+
+
+def test_str_zfill_large_padding_31173() -> None:
+    # Rust formatting widths are capped at 65535.
+    out = pl.select(
+        plain=pl.lit("1").str.zfill(70_000),
+        minus=pl.lit("-1").str.zfill(70_000),
+        plus=pl.lit("+1").str.zfill(70_000),
+    )
+    assert out.row(0) == (
+        "0" * 69_999 + "1",
+        "-" + "0" * 69_998 + "1",
+        "+" + "0" * 69_998 + "1",
+    )
+
+
+@pytest.mark.parametrize("length", [2**32, 2**63])
+def test_str_pad_length_exceeds_max_string_size_31173(length: int) -> None:
+    s = pl.Series(["a"])
+    with pytest.raises(InvalidOperationError, match="maximum string size"):
+        s.str.zfill(length)
+    with pytest.raises(InvalidOperationError, match="maximum string size"):
+        s.str.pad_start(length)
+    with pytest.raises(InvalidOperationError, match="maximum string size"):
+        s.str.pad_end(length)
+    # 2**31 three-byte characters do not fit either.
+    with pytest.raises(InvalidOperationError, match="maximum string size"):
+        s.str.pad_end(2**31, "日")
